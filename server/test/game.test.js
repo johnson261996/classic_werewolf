@@ -102,6 +102,102 @@ test('doctor cannot protect the same target on consecutive nights', (t) => {
   assert.deepEqual(game.act(room.code, doctor.id, { targetId: targets[1].id }), { accepted: true });
 });
 
+test('doctor protection prevents the werewolf night elimination', (t) => {
+  const { game, room } = createFullRoom();
+  t.after(() => game.destroy());
+  const players = [...room.players.values()];
+  const wolf = players[0];
+  const doctor = players[1];
+  const protectedPlayer = players[2];
+  players.forEach((player) => {
+    player.role = player === wolf ? 'wolf' : player === doctor ? 'doctor' : 'villager';
+  });
+  room.phase = 'night';
+  room.actions.wolf = new Map([[wolf.id, protectedPlayer.id]]);
+  room.actions.doctor = protectedPlayer.id;
+
+  game.resolveNight(room);
+
+  assert.equal(protectedPlayer.alive, true);
+  assert.equal(room.phase, 'morning');
+});
+
+test('werewolf vote tallies are sent privately to the pack', (t) => {
+  const { game, created, room } = createFullRoom();
+  t.after(() => game.destroy());
+  const players = [...room.players.values()];
+  const wolf = room.players.get(created.player.playerId);
+  wolf.role = 'wolf';
+  players[1].role = 'wolf';
+  for (const player of players.slice(2)) player.role = 'villager';
+  room.phase = 'night';
+  const privateEvents = [];
+  const roomEvents = [];
+  game.on('private', (event) => privateEvents.push(event));
+  game.on('room', (event) => roomEvents.push(event));
+
+  game.act(room.code, wolf.id, { targetId: players[2].id });
+
+  const tally = privateEvents.find(
+    (event) =>
+      event.socketId === 'human-socket' &&
+      event.event === 'game:actionResult' &&
+      event.data.kind === 'wolfVotes',
+  );
+  assert.equal(tally.data.votesCast, 1);
+  assert.equal(tally.data.votesNeeded, 2);
+  assert.deepEqual(tally.data.targets, [{ targetId: players[2].id, count: 1 }]);
+  assert.equal(
+    roomEvents.some((event) => event.data.kind === 'wolfVotes'),
+    false,
+  );
+});
+
+test('doctor gets private confirmation for the protected target', (t) => {
+  const { game, created, room } = createFullRoom();
+  t.after(() => game.destroy());
+  const doctor = room.players.get(created.player.playerId);
+  const players = [...room.players.values()];
+  const target = players[2];
+  doctor.role = 'doctor';
+  players[1].role = 'wolf';
+  for (const player of players.slice(2)) player.role = 'villager';
+  room.phase = 'night';
+  const privateEvents = [];
+  game.on('private', (event) => privateEvents.push(event));
+
+  game.act(room.code, doctor.id, { targetId: target.id });
+
+  const confirmation = privateEvents.find(
+    (event) =>
+      event.socketId === 'human-socket' &&
+      event.event === 'game:actionResult' &&
+      event.data.kind === 'doctorProtection',
+  );
+  assert.equal(confirmation.data.targetId, target.id);
+  assert.equal(confirmation.data.name, target.name);
+});
+
+test('seer can investigate only once per night', (t) => {
+  const { game, created, room } = createFullRoom();
+  t.after(() => game.destroy());
+  const players = [...room.players.values()];
+  const seer = room.players.get(created.player.playerId);
+  seer.role = 'seer';
+  players[1].role = 'wolf';
+  players[2].role = 'doctor';
+  for (const player of players.slice(3)) player.role = 'villager';
+  room.phase = 'night';
+
+  assert.deepEqual(game.act(room.code, seer.id, { targetId: players[1].id }), {
+    accepted: true,
+  });
+  assert.throws(
+    () => game.act(room.code, seer.id, { targetId: players[3].id }),
+    /already checked/i,
+  );
+});
+
 test('room sizes are restricted and full rooms reject another player', (t) => {
   const game = new WerewolfGame();
   t.after(() => game.destroy());

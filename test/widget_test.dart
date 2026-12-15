@@ -5,8 +5,44 @@ import 'package:classic_werewolf/models/game_models.dart';
 import 'package:classic_werewolf/screens/game_screen.dart';
 import 'package:classic_werewolf/services/solo_game_controller.dart';
 import 'package:classic_werewolf/theme/app_theme.dart';
+import 'package:classic_werewolf/widgets/game_overlays.dart';
 
 void main() {
+  testWidgets('game-over overlay fits the screen without flex overflow', (
+    tester,
+  ) async {
+    final players = List.generate(
+      6,
+      (index) => GamePlayer(
+        id: 'player-$index',
+        name: 'Player $index',
+        role: PlayerRole.villager,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              GameOverOverlay(
+                team: 'Villagers',
+                winner: 'The village is safe.',
+                players: players,
+                mvpId: players.first.id,
+                onReplay: () {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('solo game reveals the secret role and sends chat', (
     tester,
   ) async {
@@ -22,13 +58,11 @@ void main() {
     );
 
     expect(find.text('Your role is secret'), findsOneWidget);
-    await tester.tap(find.text('Tap to reveal'));
-    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pump(const Duration(seconds: 2));
     expect(find.text(controller.myRole.label), findsOneWidget);
-    await tester.tap(find.text('I’m ready'));
-    await tester.pump();
+    expect(find.text('I’m ready'), findsNothing);
 
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 1));
     await tester.pump();
     expect(find.text('Night 1'), findsOneWidget);
     await tester.pump(const Duration(seconds: 2));

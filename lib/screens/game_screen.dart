@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -32,9 +33,11 @@ class _GameScreenState extends State<GameScreen> {
   bool _roleAcknowledged = false;
   bool _micOn = false;
   bool _rolePeek = false;
+  Timer? _roleRevealDismissTimer;
 
   @override
   void dispose() {
+    _roleRevealDismissTimer?.cancel();
     widget.controller?.dispose();
     super.dispose();
   }
@@ -74,6 +77,11 @@ class _GameScreenState extends State<GameScreen> {
       messages: messages,
       selectedTarget: game.selectedTargetId,
       announcement: game.announcement,
+      wolfVoteStatus:
+          game.myRole == PlayerRole.werewolf && game.phase == GamePhase.night
+              ? 'Pack vote · ${game.wolfVotesCast}/${game.wolfVotesNeeded} votes'
+              : null,
+      protectedTargetId: game.protectedTargetId,
       privateResult: game.seerResult,
       winner: game.winner,
       winningTeam: game.winningTeam,
@@ -82,6 +90,7 @@ class _GameScreenState extends State<GameScreen> {
       isHost: true,
       canWolfChat: game.canWolfChat,
       canGhostChat: game.canGhostChat,
+      seerCanInvestigate: game.seerCanInvestigate,
       witchCanHeal: game.witchCanHeal,
       witchCanPoison: game.witchCanPoison,
       onSelect:
@@ -114,14 +123,7 @@ class _GameScreenState extends State<GameScreen> {
       onMic: game.toggleMic,
       roleReveal: game.phase == GamePhase.roleReveal && !_roleAcknowledged,
       roleRevealed: _roleRevealed,
-      onRevealRole:
-          () => setState(() {
-            if (_roleRevealed) {
-              _roleAcknowledged = true;
-            } else {
-              _roleRevealed = true;
-            }
-          }),
+      onRevealRole: () => _onRoleWheelStopped(),
       rolePeek: _rolePeek,
       onToggleRolePeek: () => setState(() => _rolePeek = !_rolePeek),
       onReplay: () {
@@ -148,6 +150,14 @@ class _GameScreenState extends State<GameScreen> {
       messages: messages,
       selectedTarget: _selectedOnlineTarget,
       announcement: client.announcement,
+      wolfVoteStatus:
+          client.myRole == PlayerRole.werewolf &&
+                  (client.phase == GamePhase.night || client.hasRecentWolfVote)
+              ? client.phase == GamePhase.night
+                  ? 'Pack vote · ${client.wolfVotesCast}/${client.wolfVotesNeeded} votes'
+                  : 'Pack vote · final tally'
+              : null,
+      protectedTargetId: client.protectedTargetId,
       privateResult: client.privateResult,
       winner: client.winner,
       winningTeam: client.winningTeam,
@@ -156,6 +166,7 @@ class _GameScreenState extends State<GameScreen> {
       isHost: client.isHost,
       canWolfChat: client.canWolfChat,
       canGhostChat: client.canGhostChat,
+      seerCanInvestigate: client.seerCanInvestigate,
       witchCanHeal: client.witchHealAvailable,
       witchCanPoison: client.witchPoisonAvailable,
       onSelect: (player) => setState(() => _selectedOnlineTarget = player.id),
@@ -172,17 +183,9 @@ class _GameScreenState extends State<GameScreen> {
       onMic: () => setState(() => _micOn = !_micOn),
       roleReveal: client.hasPendingRoleReveal && !_roleAcknowledged,
       roleRevealed: _roleRevealed,
-      onRevealRole: () {
-        final wasRevealed = _roleRevealed;
-        setState(() {
-          if (wasRevealed) {
-            _roleAcknowledged = true;
-          } else {
-            _roleRevealed = true;
-          }
-        });
-        if (wasRevealed) client.acknowledgeRoleReveal();
-      },
+      onRevealRole:
+          () =>
+              _onRoleWheelStopped(onAcknowledge: client.acknowledgeRoleReveal),
       rolePeek: _rolePeek,
       onToggleRolePeek: () => setState(() => _rolePeek = !_rolePeek),
       onReplay: () => Navigator.of(context).popUntil((route) => route.isFirst),
@@ -193,6 +196,17 @@ class _GameScreenState extends State<GameScreen> {
     if (!alive) return ChatChannel.ghosts;
     if (_channel == ChatChannel.wolves && wolfChat) return ChatChannel.wolves;
     return ChatChannel.public;
+  }
+
+  void _onRoleWheelStopped({VoidCallback? onAcknowledge}) {
+    if (_roleRevealed || !mounted) return;
+    setState(() => _roleRevealed = true);
+    _roleRevealDismissTimer?.cancel();
+    _roleRevealDismissTimer = Timer(const Duration(milliseconds: 900), () {
+      if (!mounted) return;
+      setState(() => _roleAcknowledged = true);
+      onAcknowledge?.call();
+    });
   }
 
   Widget _gameScaffold({
@@ -206,6 +220,8 @@ class _GameScreenState extends State<GameScreen> {
     required List<GameChatMessage> messages,
     required String? selectedTarget,
     required String? announcement,
+    required String? wolfVoteStatus,
+    required String? protectedTargetId,
     required String? privateResult,
     required String? winner,
     required String? winningTeam,
@@ -214,6 +230,7 @@ class _GameScreenState extends State<GameScreen> {
     required bool isHost,
     required bool canWolfChat,
     required bool canGhostChat,
+    required bool seerCanInvestigate,
     required bool witchCanHeal,
     required bool witchCanPoison,
     required ValueChanged<GamePlayer> onSelect,
@@ -325,6 +342,39 @@ class _GameScreenState extends State<GameScreen> {
                     child: Column(
                       children: [
                         _centerStatus(phase, round, seconds),
+                        if (wolfVoteStatus != null)
+                          Container(
+                            margin: const EdgeInsets.fromLTRB(14, 2, 14, 4),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 11,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(
+                                0xFF763E53,
+                              ).withValues(alpha: .5),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(
+                                  LucideIcons.vote,
+                                  color: Color(0xFFFFB4BD),
+                                  size: 14,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  wolfVoteStatus,
+                                  style: const TextStyle(
+                                    color: Color(0xFFFFD8DC),
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         Expanded(
                           child: GridView.builder(
                             padding: const EdgeInsets.fromLTRB(13, 6, 13, 9),
@@ -341,6 +391,8 @@ class _GameScreenState extends State<GameScreen> {
                               final selectable =
                                   canChoose &&
                                   player.alive &&
+                                  (role != PlayerRole.seer ||
+                                      seerCanInvestigate) &&
                                   (player.id != myPlayerId ||
                                       (phase == GamePhase.night &&
                                           role == PlayerRole.doctor)) &&
@@ -355,6 +407,14 @@ class _GameScreenState extends State<GameScreen> {
                                 isSelf: player.id == myPlayerId,
                                 selected: player.id == selectedTarget,
                                 selectable: selectable,
+                                isPackVote:
+                                    role == PlayerRole.werewolf &&
+                                    (phase == GamePhase.night ||
+                                        (widget.isOnline &&
+                                            context
+                                                .read<SocketGameClient>()
+                                                .hasRecentWolfVote)),
+                                isProtected: player.id == protectedTargetId,
                                 showRole:
                                     phase == GamePhase.finished ||
                                     !player.alive,
@@ -372,6 +432,7 @@ class _GameScreenState extends State<GameScreen> {
                     role: role,
                     isAlive: isAlive,
                     isHost: isHost,
+                    seerCanInvestigate: seerCanInvestigate,
                     selectedTarget: selectedTarget,
                     witchCanHeal: witchCanHeal,
                     witchCanPoison: witchCanPoison,
@@ -608,6 +669,7 @@ class _GameScreenState extends State<GameScreen> {
     required PlayerRole? role,
     required bool isAlive,
     required bool isHost,
+    required bool seerCanInvestigate,
     required String? selectedTarget,
     required bool witchCanHeal,
     required bool witchCanPoison,
@@ -645,6 +707,7 @@ class _GameScreenState extends State<GameScreen> {
         (isNight && role == PlayerRole.witch);
     final showAction =
         canAct &&
+        (role != PlayerRole.seer || seerCanInvestigate) &&
         ((isNight && needsTarget && role != PlayerRole.witch) ||
             phase == GamePhase.voting ||
             phase == GamePhase.hunter);
@@ -655,7 +718,9 @@ class _GameScreenState extends State<GameScreen> {
               GamePhase.night when role == PlayerRole.werewolf =>
                 'Choose a villager for your pack.',
               GamePhase.night when role == PlayerRole.seer =>
-                'Inspect one player to learn their team.',
+                seerCanInvestigate
+                    ? 'Inspect one player to learn their team.'
+                    : 'You have checked once. Wait for sunrise.',
               GamePhase.night when role == PlayerRole.doctor =>
                 'Protect one player from the wolves.',
               GamePhase.night when role == PlayerRole.witch =>
@@ -836,7 +901,7 @@ class _GameScreenState extends State<GameScreen> {
                             : phase == GamePhase.hunter
                             ? 'Take the shot'
                             : action == 'kill'
-                            ? 'Eliminate target'
+                            ? 'Vote to kill'
                             : action == 'investigate'
                             ? 'Investigate'
                             : action == 'protect'

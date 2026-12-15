@@ -218,15 +218,24 @@ class WerewolfGame extends EventEmitter {
       if (['wolf', 'seer', 'doctor'].includes(player.role)) {
         if (!targetPlayer || !targetPlayer.alive || (targetPlayer.id === player.id && player.role !== 'doctor')) throw new Error('Invalid target.');
         if (player.role === 'wolf' && targetPlayer.role === 'wolf') throw new Error('Wolves cannot target a wolf.');
+        if (player.role === 'seer' && room.actions.seer) throw new Error('The Seer has already checked a player this night.');
         if (player.role === 'doctor' && target === room.lastDoctorTarget) throw new Error('Doctor must protect a different target this night.');
         if (player.role === 'wolf') room.actions.wolf = room.actions.wolf || new Map();
         if (player.role === 'wolf') room.actions.wolf.set(player.id, target);
+        if (player.role === 'wolf') this.publishWolfVote(room);
         if (player.role === 'seer') {
           room.actions.seer = target;
           player.score += targetPlayer.role === 'wolf' ? 2 : 1;
           this.sendPrivate(player, 'game:actionResult', { kind: 'investigation', targetId: target, name: targetPlayer.name, faction: targetPlayer.role === 'wolf' ? 'wolf' : 'village' });
         }
-        if (player.role === 'doctor') room.actions.doctor = target;
+        if (player.role === 'doctor') {
+          room.actions.doctor = target;
+          this.sendPrivate(player, 'game:actionResult', {
+            kind: 'doctorProtection',
+            targetId: targetPlayer.id,
+            name: targetPlayer.name,
+          });
+        }
         this.maybeResolveNight(room);
         return { accepted: true };
       }
@@ -466,10 +475,35 @@ class WerewolfGame extends EventEmitter {
     }
   }
 
+  publishWolfVote(room) {
+    const votes = room.actions.wolf || new Map();
+    const counts = new Map();
+    for (const targetId of votes.values()) {
+      counts.set(targetId, (counts.get(targetId) || 0) + 1);
+    }
+    const tally = {
+      kind: 'wolfVotes',
+      votesCast: votes.size,
+      votesNeeded: [...room.players.values()].filter(
+        (player) => player.alive && player.role === 'wolf',
+      ).length,
+      targets: [...counts.entries()].map(([targetId, count]) => ({
+        targetId,
+        count,
+      })),
+    };
+    for (const wolf of room.players.values()) {
+      if (wolf.alive && wolf.role === 'wolf') {
+        this.sendPrivate(wolf, 'game:actionResult', tally);
+      }
+    }
+  }
+
   schedulePhase(room, seconds, callback) {
     this.clearTimer(room);
     const duration = seconds || room.settings.timers[room.phase] || 1;
     room.deadline = this.now() + duration * 1000;
+    if (room.phase === 'night') this.publishWolfVote(room);
     this.emitToRoom(room, 'phase:timer', { phase: room.phase, round: room.round, deadline: room.deadline, duration });
     room.timer = setTimeout(() => {
       room.timer = null;
@@ -528,6 +562,7 @@ class WerewolfGame extends EventEmitter {
             room.actions.witch = action;
           }
         }
+        this.publishWolfVote(room);
         this.maybeResolveNight(room);
       } else if (room.phase === 'voting') {
         for (const bot of room.players.values()) {

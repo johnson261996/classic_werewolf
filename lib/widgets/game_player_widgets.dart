@@ -13,6 +13,8 @@ class PlayerSeat extends StatelessWidget {
     required this.isSelf,
     required this.selected,
     required this.selectable,
+    this.isPackVote = false,
+    this.isProtected = false,
     required this.showRole,
     required this.isMvp,
     required this.onTap,
@@ -23,6 +25,8 @@ class PlayerSeat extends StatelessWidget {
   final bool isSelf;
   final bool selected;
   final bool selectable;
+  final bool isPackVote;
+  final bool isProtected;
   final bool showRole;
   final bool isMvp;
   final VoidCallback onTap;
@@ -88,20 +92,43 @@ class PlayerSeat extends StatelessWidget {
                 Container(
                   margin: const EdgeInsets.only(left: 3),
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 2,
+                    horizontal: 6,
+                    vertical: 3,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFE78391),
+                    color:
+                        isPackVote
+                            ? const Color(0xFF9B4057)
+                            : const Color(0xFFE78391),
                     borderRadius: BorderRadius.circular(10),
+                    border:
+                        isPackVote
+                            ? Border.all(
+                              color: const Color(0xFFFFB4BD),
+                              width: 1,
+                            )
+                            : null,
                   ),
-                  child: Text(
-                    '${player.voteCount}',
-                    style: const TextStyle(
-                      fontSize: 9,
-                      fontWeight: FontWeight.w900,
-                      color: Colors.white,
-                    ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (isPackVote) ...[
+                        const Icon(
+                          LucideIcons.pawPrint,
+                          size: 10,
+                          color: Color(0xFFFFE3E6),
+                        ),
+                        const SizedBox(width: 3),
+                      ],
+                      Text(
+                        '${player.voteCount}',
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               if (!player.alive)
@@ -109,27 +136,31 @@ class PlayerSeat extends StatelessWidget {
             ],
           ),
           const Spacer(),
-          AnimatedScale(
-            duration: const Duration(milliseconds: 240),
-            scale: selected ? 1.08 : 1,
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 480),
-              transitionBuilder:
-                  (child, animation) => FadeTransition(
-                    opacity: animation,
-                    child: ScaleTransition(
-                      scale: Tween<double>(
-                        begin: .7,
-                        end: 1,
-                      ).animate(animation),
-                      child: child,
+          _PlayerEliminationEffect(
+            alive: player.alive,
+            isProtected: isProtected,
+            child: AnimatedScale(
+              duration: const Duration(milliseconds: 240),
+              scale: selected ? 1.08 : 1,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 480),
+                transitionBuilder:
+                    (child, animation) => FadeTransition(
+                      opacity: animation,
+                      child: ScaleTransition(
+                        scale: Tween<double>(
+                          begin: .7,
+                          end: 1,
+                        ).animate(animation),
+                        child: child,
+                      ),
                     ),
-                  ),
-              child: PlayerAvatar(
-                key: ValueKey(player.alive),
-                player: player,
-                size: 56,
-                speaking: player.isSpeaking,
+                child: PlayerAvatar(
+                  key: ValueKey(player.alive),
+                  player: player,
+                  size: 56,
+                  speaking: player.isSpeaking,
+                ),
               ),
             ),
           ),
@@ -146,24 +177,37 @@ class PlayerSeat extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 2),
-          Text(
-            showRole
-                ? player.role?.label ?? 'Unknown'
-                : player.alive
-                ? (player.isHost ? 'HOST' : 'IN VILLAGE')
-                : 'ELIMINATED',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 8,
-              letterSpacing: .55,
-              color:
-                  showRole && player.role == PlayerRole.werewolf
-                      ? const Color(0xFFE78691)
-                      : AppTheme.muted,
-              fontWeight: FontWeight.w700,
+          if (isProtected)
+            const Text(
+              'PROTECTED TONIGHT',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 8,
+                letterSpacing: .35,
+                color: Color(0xFF79E0C0),
+                fontWeight: FontWeight.w900,
+              ),
+            )
+          else
+            Text(
+              showRole
+                  ? player.role?.label ?? 'Unknown'
+                  : player.alive
+                  ? (player.isHost ? 'HOST' : 'IN VILLAGE')
+                  : 'ELIMINATED',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 8,
+                letterSpacing: .55,
+                color:
+                    showRole && player.role == PlayerRole.werewolf
+                        ? const Color(0xFFE78691)
+                        : AppTheme.muted,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-          ),
           if (isMvp)
             const Padding(
               padding: EdgeInsets.only(top: 2),
@@ -173,6 +217,138 @@ class PlayerSeat extends StatelessWidget {
             const Spacer(),
         ],
       ),
+    ),
+  );
+}
+
+class _PlayerEliminationEffect extends StatefulWidget {
+  const _PlayerEliminationEffect({
+    required this.alive,
+    required this.isProtected,
+    required this.child,
+  });
+
+  final bool alive;
+  final bool isProtected;
+  final Widget child;
+
+  @override
+  State<_PlayerEliminationEffect> createState() =>
+      _PlayerEliminationEffectState();
+}
+
+class _PlayerEliminationEffectState extends State<_PlayerEliminationEffect>
+    with TickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 850),
+  );
+  late final AnimationController _protectionController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 650),
+  );
+
+  @override
+  void didUpdateWidget(covariant _PlayerEliminationEffect oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.alive && !widget.alive) {
+      _controller.forward(from: 0);
+    }
+    if (!oldWidget.isProtected && widget.isProtected) {
+      _protectionController.forward(from: 0);
+    } else if (oldWidget.isProtected && !widget.isProtected) {
+      _protectionController.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _protectionController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 66,
+    height: 66,
+    child: Stack(
+      alignment: Alignment.center,
+      children: [
+        widget.child,
+        if (widget.isProtected)
+          AnimatedBuilder(
+            animation: _protectionController,
+            builder:
+                (context, _) => Transform.scale(
+                  scale: .8 + _protectionController.value * .25,
+                  child: Container(
+                    width: 61,
+                    height: 61,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: const Color(0xFF79E0C0).withValues(alpha: .85),
+                        width: 2,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFF79E0C0).withValues(
+                            alpha: .12 + _protectionController.value * .28,
+                          ),
+                          blurRadius: 13,
+                        ),
+                      ],
+                    ),
+                    child: const Align(
+                      alignment: Alignment.topRight,
+                      child: CircleAvatar(
+                        radius: 11,
+                        backgroundColor: Color(0xFF215D54),
+                        child: Icon(
+                          LucideIcons.shieldCheck,
+                          color: Color(0xFFB8F4DE),
+                          size: 14,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+          ),
+        AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            final progress = _controller.value;
+            final opacity =
+                progress < .35 ? progress / .35 : (1 - progress) / .65;
+            return IgnorePointer(
+              child: Opacity(
+                opacity: opacity.clamp(0.0, 1.0).toDouble(),
+                child: Transform.scale(
+                  scale: .35 + progress * .8,
+                  child: Container(
+                    width: 54,
+                    height: 54,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: const Color(0xFFD94E61).withValues(alpha: .28),
+                      border: Border.all(
+                        color: const Color(0xFFFF8394),
+                        width: 2,
+                      ),
+                    ),
+                    child: const Icon(
+                      LucideIcons.skull,
+                      color: Color(0xFFFFD8DC),
+                      size: 29,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ],
     ),
   );
 }

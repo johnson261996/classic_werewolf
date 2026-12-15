@@ -20,9 +20,11 @@ class SoloGameController extends ChangeNotifier {
   final Random _random = Random();
   final List<GameChatMessage> _messages = [];
   final Map<String, int> _suspicion = {};
+  final Map<String, String> _wolfVotes = {};
 
   late List<GamePlayer> _players;
   Timer? _phaseTimer;
+  Timer? _protectionRevealTimer;
   GamePhase phase = GamePhase.lobby;
   int secondsLeft = 0;
   int round = 1;
@@ -36,10 +38,12 @@ class SoloGameController extends ChangeNotifier {
   String? _wolfTargetId;
   String? _doctorTargetId;
   String? _lastDoctorTarget;
+  String? protectedTargetId;
   String? _pendingHunterId;
   bool _witchHealUsed = false;
   bool _witchHealedTonight = false;
   bool _witchPoisonUsed = false;
+  bool _seerUsedTonight = false;
   bool _humanSkipped = false;
   bool isMicOn = false;
 
@@ -57,7 +61,21 @@ class SoloGameController extends ChangeNotifier {
     'Miso',
   ];
 
-  List<GamePlayer> get players => List.unmodifiable(_players);
+  List<GamePlayer> get players {
+    if (!isWerewolf || phase != GamePhase.night) {
+      return List.unmodifiable(_players);
+    }
+    final counts = <String, int>{};
+    for (final targetId in _wolfVotes.values) {
+      counts.update(targetId, (count) => count + 1, ifAbsent: () => 1);
+    }
+    return List.unmodifiable(
+      _players.map(
+        (player) => player.copyWith(voteCount: counts[player.id] ?? 0),
+      ),
+    );
+  }
+
   List<GamePlayer> get alivePlayers =>
       _players.where((player) => player.alive).toList(growable: false);
   List<GameChatMessage> get messages => List.unmodifiable(_messages);
@@ -67,7 +85,16 @@ class SoloGameController extends ChangeNotifier {
   bool get isWerewolf => myRole == PlayerRole.werewolf;
   bool get canWolfChat => isWerewolf && phase == GamePhase.night;
   bool get canGhostChat => !isAlive;
+  bool get seerCanInvestigate =>
+      myRole == PlayerRole.seer &&
+      phase == GamePhase.night &&
+      !_seerUsedTonight;
   String? get lastDoctorTargetId => _lastDoctorTarget;
+  int get wolfVotesCast => _wolfVotes.length;
+  int get wolfVotesNeeded =>
+      _players
+          .where((player) => player.alive && player.role == PlayerRole.werewolf)
+          .length;
   bool get witchCanHeal =>
       myRole == PlayerRole.witch && !_witchHealUsed && phase == GamePhase.night;
   bool get witchCanPoison =>
@@ -131,6 +158,11 @@ class SoloGameController extends ChangeNotifier {
         phase != GamePhase.hunter) {
       return;
     }
+    if (myRole == PlayerRole.seer &&
+        phase == GamePhase.night &&
+        _seerUsedTonight) {
+      return;
+    }
     final target = _firstOrNull(
       _players.where((player) => player.id == playerId),
     );
@@ -155,7 +187,8 @@ class SoloGameController extends ChangeNotifier {
 
   void submitNightAction({String? action}) {
     if ((phase != GamePhase.night && phase != GamePhase.hunter) ||
-        selectedTargetId == null) {
+        selectedTargetId == null ||
+        (myRole == PlayerRole.seer && _seerUsedTonight)) {
       return;
     }
     final target = _players.firstWhere(
@@ -163,8 +196,10 @@ class SoloGameController extends ChangeNotifier {
     );
     if (myRole == PlayerRole.werewolf) {
       _wolfTargetId = target.id;
+      _wolfVotes[self.id] = target.id;
       _sendSystem('The pack has chosen a target.', ChatChannel.wolves);
     } else if (myRole == PlayerRole.seer) {
+      _seerUsedTonight = true;
       seerResult =
           '${target.name} is ${target.role == PlayerRole.werewolf ? 'a Werewolf' : 'Good'}.';
       _messages.add(
@@ -181,6 +216,8 @@ class SoloGameController extends ChangeNotifier {
     } else if (myRole == PlayerRole.doctor) {
       _doctorTargetId = target.id;
       _lastDoctorTarget = target.id;
+      protectedTargetId = target.id;
+      announcement = '${target.name} is protected tonight.';
     } else if (myRole == PlayerRole.witch && action == 'poison') {
       _witchPoisonUsed = true;
       _eliminate(target.id, 'The Witch used a poison potion.');
@@ -305,7 +342,19 @@ class SoloGameController extends ChangeNotifier {
   void _beginNight() {
     if (_checkWin()) return;
     round = phase == GamePhase.roleReveal ? 1 : round + 1;
+    _protectionRevealTimer?.cancel();
+    _protectionRevealTimer = null;
+    protectedTargetId = null;
     _witchHealedTonight = false;
+    _seerUsedTonight = false;
+    _wolfVotes.clear();
+    for (final wolf in _players.where(
+      (player) =>
+          player.alive && player.isBot && player.role == PlayerRole.werewolf,
+    )) {
+      final target = _chooseTarget(wolf.id, excludeWerewolves: true);
+      if (target != null) _wolfVotes[wolf.id] = target.id;
+    }
     _wolfTargetId = null;
     _doctorTargetId = null;
     _humanSkipped = false;
@@ -340,10 +389,20 @@ class SoloGameController extends ChangeNotifier {
         ifAbsent: () => 3,
       );
     }
-    if (_wolfTargetId == null) {
-      _wolfTargetId =
-          _chooseTarget(_firstOrNull(wolves)?.id, excludeWerewolves: true)?.id;
+    for (final wolf in wolves) {
+      if (!_wolfVotes.containsKey(wolf.id)) {
+        final target = _chooseTarget(wolf.id, excludeWerewolves: true);
+        if (target != null) _wolfVotes[wolf.id] = target.id;
+      }
     }
+    final wolfCounts = <String, int>{};
+    for (final targetId in _wolfVotes.values) {
+      wolfCounts.update(targetId, (count) => count + 1, ifAbsent: () => 1);
+    }
+    final rankedVotes =
+        wolfCounts.entries.toList()
+          ..sort((first, second) => second.value.compareTo(first.value));
+    _wolfTargetId = rankedVotes.isEmpty ? null : rankedVotes.first.key;
     if (_doctorTargetId == null) {
       _doctorTargetId = _chooseDoctorTarget();
     }
@@ -395,6 +454,13 @@ class SoloGameController extends ChangeNotifier {
   void _beginMorning() {
     if (phase == GamePhase.finished) return;
     _enterPhase(GamePhase.morning, _morningSeconds, _beginDiscussion);
+    if (protectedTargetId != null) {
+      _protectionRevealTimer?.cancel();
+      _protectionRevealTimer = Timer(const Duration(seconds: 3), () {
+        protectedTargetId = null;
+        notifyListeners();
+      });
+    }
     _checkWin();
   }
 
@@ -752,6 +818,7 @@ class SoloGameController extends ChangeNotifier {
   @override
   void dispose() {
     _phaseTimer?.cancel();
+    _protectionRevealTimer?.cancel();
     super.dispose();
   }
 }

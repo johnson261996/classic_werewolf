@@ -18,6 +18,8 @@ class SocketGameClient extends ChangeNotifier {
   IO.Socket? _socket;
   Completer<void>? _connecting;
   Timer? _countdownTimer;
+  Timer? _wolfVoteRevealTimer;
+  Timer? _protectionRevealTimer;
   int? _phaseDeadline;
 
   bool isConnected = false;
@@ -33,6 +35,12 @@ class SocketGameClient extends ChangeNotifier {
   PlayerRole? myRole;
   bool witchHealAvailable = false;
   bool witchPoisonAvailable = false;
+  bool _seerUsedTonight = false;
+  bool _seerActionPending = false;
+  String? protectedTargetId;
+  final Map<String, int> wolfVoteCounts = {};
+  int wolfVotesCast = 0;
+  int wolfVotesNeeded = 0;
   String? privateResult;
   Map<String, dynamic> room = {};
   GamePhase phase = GamePhase.lobby;
@@ -47,9 +55,19 @@ class SocketGameClient extends ChangeNotifier {
   List<GamePlayer> get players {
     final raw = room['players'];
     if (raw is! List) return const [];
-    return raw
+    final parsed = raw
         .whereType<Map>()
         .map((item) => GamePlayer.fromJson(Map<String, dynamic>.from(item)))
+        .toList(growable: false);
+    if (myRole != PlayerRole.werewolf ||
+        !(phase == GamePhase.night || hasRecentWolfVote)) {
+      return parsed;
+    }
+    return parsed
+        .map(
+          (player) =>
+              player.copyWith(voteCount: wolfVoteCounts[player.id] ?? 0),
+        )
         .toList(growable: false);
   }
 
@@ -61,7 +79,14 @@ class SocketGameClient extends ChangeNotifier {
 
   bool get canWolfChat =>
       myRole == PlayerRole.werewolf && phase == GamePhase.night;
+  bool get seerCanInvestigate =>
+      myRole == PlayerRole.seer &&
+      phase == GamePhase.night &&
+      !_seerUsedTonight &&
+      !_seerActionPending;
   bool get canGhostChat => !isAlive;
+  bool get hasRecentWolfVote =>
+      _wolfVoteRevealTimer?.isActive == true && wolfVoteCounts.isNotEmpty;
   bool hasPendingRoleReveal = false;
 
   Future<void> connect() async {
@@ -181,6 +206,8 @@ class SocketGameClient extends ChangeNotifier {
 
   void leaveRoom() {
     _countdownTimer?.cancel();
+    _wolfVoteRevealTimer?.cancel();
+    _protectionRevealTimer?.cancel();
     _countdownTimer = null;
     _phaseDeadline = null;
     if (isConnected && roomCode != null) {
@@ -195,6 +222,13 @@ class SocketGameClient extends ChangeNotifier {
     myRole = null;
     witchHealAvailable = false;
     witchPoisonAvailable = false;
+    _seerUsedTonight = false;
+    _seerActionPending = false;
+    protectedTargetId = null;
+    protectedTargetId = null;
+    wolfVoteCounts.clear();
+    wolfVotesCast = 0;
+    wolfVotesNeeded = 0;
     hasPendingRoleReveal = false;
     privateResult = null;
     room = {};
@@ -213,6 +247,13 @@ class SocketGameClient extends ChangeNotifier {
   }
 
   void sendAction(String action, {String? targetId}) {
+    if (action == 'investigate' &&
+        seerCanInvestigate &&
+        isConnected &&
+        roomCode != null) {
+      _seerActionPending = true;
+      notifyListeners();
+    }
     final payload = switch (action) {
       'skip' => <String, Object?>{'skip': true},
       'heal' => <String, Object?>{'heal': true},
@@ -289,6 +330,7 @@ class SocketGameClient extends ChangeNotifier {
 
   void _onGameError(dynamic data) {
     final map = _toMap(data);
+    _seerActionPending = false;
     errorMessage = map['message']?.toString() ?? 'The game request failed.';
     isBusy = false;
     notifyListeners();
@@ -298,6 +340,10 @@ class SocketGameClient extends ChangeNotifier {
     if (_leavingRoom) return;
     final map = _toMap(data);
     final rawRoom = map['room'] is Map ? map['room'] : map;
+    final nextPhase = _parsePhase(
+      rawRoom is Map ? rawRoom['phase'] : map['phase'],
+    );
+    if (nextPhase != null && nextPhase != phase) _handlePhaseChange(nextPhase);
     room = Map<String, dynamic>.from(rawRoom as Map);
     roomCode =
         room['roomCode']?.toString() ??
@@ -309,7 +355,7 @@ class SocketGameClient extends ChangeNotifier {
         room['hostId']?.toString() == playerId ||
         map['isHost'] == true ||
         room['isHost'] == true;
-    phase = _parsePhase(room['phase'] ?? map['phase']) ?? phase;
+    phase = nextPhase ?? phase;
     _syncCountdown(room['deadline'] ?? map['deadline']);
     round = _number(room['round'] ?? map['round'], round);
     isBusy = false;
@@ -322,6 +368,9 @@ class SocketGameClient extends ChangeNotifier {
     myRole = _parseRole(map['role']);
     witchHealAvailable = map['witchHealAvailable'] == true;
     witchPoisonAvailable = map['witchPoisonAvailable'] == true;
+    _seerUsedTonight = false;
+    _seerActionPending = false;
+    protectedTargetId = null;
     hasPendingRoleReveal = true;
     privateResult = map['result']?.toString();
     notifyListeners();
@@ -329,15 +378,80 @@ class SocketGameClient extends ChangeNotifier {
 
   void _onPhase(dynamic data) {
     final map = _toMap(data);
-    phase = _parsePhase(map['phase']) ?? phase;
+    final nextPhase = _parsePhase(map['phase']) ?? phase;
+    if (nextPhase != phase) _handlePhaseChange(nextPhase);
+    phase = nextPhase;
     _syncCountdown(map['deadline']);
     round = _number(map['round'], round);
     announcement = map['announcement']?.toString() ?? announcement;
     notifyListeners();
   }
 
+  void _handlePhaseChange(GamePhase nextPhase) {
+    if (phase == GamePhase.night &&
+        myRole == PlayerRole.werewolf &&
+        wolfVoteCounts.isNotEmpty &&
+        nextPhase != GamePhase.night) {
+      _wolfVoteRevealTimer?.cancel();
+      _wolfVoteRevealTimer = Timer(const Duration(seconds: 3), () {
+        wolfVoteCounts.clear();
+        wolfVotesCast = 0;
+        wolfVotesNeeded = 0;
+        notifyListeners();
+      });
+    } else if (nextPhase == GamePhase.night || phase != GamePhase.night) {
+      _wolfVoteRevealTimer?.cancel();
+      _wolfVoteRevealTimer = null;
+      wolfVoteCounts.clear();
+      wolfVotesCast = 0;
+      wolfVotesNeeded = 0;
+    }
+    if (nextPhase == GamePhase.night) {
+      _seerUsedTonight = false;
+      _seerActionPending = false;
+      _protectionRevealTimer?.cancel();
+      _protectionRevealTimer = null;
+      protectedTargetId = null;
+    } else if (phase == GamePhase.night && protectedTargetId != null) {
+      _protectionRevealTimer?.cancel();
+      _protectionRevealTimer = Timer(const Duration(seconds: 3), () {
+        protectedTargetId = null;
+        notifyListeners();
+      });
+    } else {
+      protectedTargetId = null;
+    }
+  }
+
   void _onActionResult(dynamic data) {
     final map = _toMap(data);
+    if (map['kind'] == 'wolfVotes') {
+      wolfVoteCounts
+        ..clear()
+        ..addEntries(
+          (map['targets'] as List? ?? const [])
+              .whereType<Map>()
+              .map(
+                (target) => MapEntry(
+                  target['targetId']?.toString() ?? '',
+                  _number(target['count'], 0),
+                ),
+              )
+              .where((entry) => entry.key.isNotEmpty),
+        );
+      wolfVotesCast = _number(map['votesCast'], 0);
+      wolfVotesNeeded = _number(map['votesNeeded'], 0);
+      notifyListeners();
+      return;
+    }
+    if (map['kind'] == 'doctorProtection') {
+      _protectionRevealTimer?.cancel();
+      _protectionRevealTimer = null;
+      protectedTargetId = map['targetId']?.toString();
+      privateResult = '${map['name'] ?? 'Your target'} is protected tonight.';
+      notifyListeners();
+      return;
+    }
     if (map['witchHealAvailable'] is bool) {
       witchHealAvailable = map['witchHealAvailable'] as bool;
     }
@@ -349,6 +463,8 @@ class SocketGameClient extends ChangeNotifier {
       return;
     }
     if (map['kind'] == 'investigation') {
+      _seerUsedTonight = true;
+      _seerActionPending = false;
       final faction = map['faction'] == 'wolf' ? 'Werewolf' : 'Good';
       privateResult = '${map['name'] ?? 'That player'} is $faction.';
     } else {
@@ -478,6 +594,8 @@ class SocketGameClient extends ChangeNotifier {
   @override
   void dispose() {
     _countdownTimer?.cancel();
+    _wolfVoteRevealTimer?.cancel();
+    _protectionRevealTimer?.cancel();
     _socket?.dispose();
     super.dispose();
   }
